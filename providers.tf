@@ -1,0 +1,15 @@
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws",
+      version = "~> 6.43.0"
+    }
+  }
+  required_version = ">= 1.15.0"
+}
+
+provider "aws" {
+  region                   = "eu-west-3"
+  shared_config_files      = ["/Users/Enuma/.aws/config"]
+  shared_credentials_files = ["/Users/Enuma/.aws/credentials"]
+}

@@ -1,25 +1,25 @@
-data "aws_ami" "ubuntu" {
+data "aws_ami" "app_ami" {
   most_recent = true
 
   filter {
     name   = "name"
-    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
+    values = [var.ami_filter.name]
   }
 
   filter {
-    name   = "architecture"
-    values = ["x86_64"]
+    name   = "virtualization-type"
+    values = ["hvm"]
   }
 
-  owners = ["099720109477"] # Canonical
+  owners = [var.ami_filter.owner]
 }
 
-module "node_test_project_sg" {
+module "tomcat_test_project_sg" {
   source      = "terraform-aws-modules/security-group/aws"
-  name        = "node-test-project-sg"
-  description = "Security group for Node Test Project"
+  name        = "${var.instance_name}-sg"
+  description = "Security group for Tomcat Test Project"
   version     = "5.3.1"
-  vpc_id      = module.node_test_project_vpc.vpc_id
+  vpc_id      = module.tomcat_test_project_vpc.vpc_id
 
   ingress_rules       = ["http-80-tcp", "https-443-tcp"]
   ingress_cidr_blocks = ["0.0.0.0/0"]
@@ -28,76 +28,102 @@ module "node_test_project_sg" {
   egress_cidr_blocks = ["0.0.0.0/0"]
 }
 
-module "node_test_project_vpc" {
+resource "aws_iam_role" "ec2_role" {
+  name = "${var.instance_name}-ec2-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "ec2.amazonaws.com"
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "ec2_profile" {
+  name = "${var.instance_name}-ec2-profile"
+  role = aws_iam_role.ec2_role.name
+}
+
+module "tomcat_test_project_vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  name    = "node-test-project-vpc"
+  name    = "${var.instance_name}-vpc"
   version = "6.6.1"
 
-  cidr = "10.0.0.0/16"
+  cidr = "${var.environment.network_prefix}.0.0/16"
 
-  azs             = ["eu-west-3a", "eu-west-3b", "eu-west-3c"]
-  private_subnets = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
-  public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
+  azs             = ["${var.region}a", "${var.region}b", "${var.region}c"]
+  private_subnets = ["${var.environment.network_prefix}.1.0/24", "${var.environment.network_prefix}.2.0/24", "${var.environment.network_prefix}.3.0/24"]
+  public_subnets  = ["${var.environment.network_prefix}.101.0/24", "${var.environment.network_prefix}.102.0/24", "${var.environment.network_prefix}.103.0/24"]
 
   enable_nat_gateway = true
   enable_vpn_gateway = true
 
   tags = {
     Terraform   = "true"
-    Environment = "dev"
+    Environment = var.environment.name
   }
 }
 
-module "node_test_project_alb" {
+module "tomcat_test_project_alb" {
   source = "terraform-aws-modules/alb/aws"
 
-  name    = "node-test-project-alb"
-  vpc_id  = module.node_test_project_vpc.default_vpc_id
-  subnets = module.node_test_project_vpc.public_subnets
+  name    = "${var.instance_name}-alb"
+  vpc_id  = module.tomcat_test_project_vpc.vpc_id
+  subnets = module.tomcat_test_project_vpc.public_subnets
 
   # Security Group
-  security_groups = [module.node_test_project_sg.security_group_id]
-
-  access_logs = {
-    bucket = "node-test-project-alb-logs"
-  }
+  security_groups = [module.tomcat_test_project_sg.security_group_id]
 
   listeners = {
-    node-test-project-http = {
+    tomcat-test-project-http = {
       port     = 80
       protocol = "HTTP"
       forward = {
-        target_group_arn = aws_lb_target_group.node_test_project_target_group.arn
+        target_group_arn = aws_lb_target_group.tomcat_test_project_target_group.arn
       }
     }
   }
 
   tags = {
-    Environment = "dev"
+    Environment = var.environment.name
   }
 }
 
-resource "aws_lb_target_group" "node_test_project_target_group" {
-  name     = "node-test-project-tg"
+module "autoscaling" {
+  source  = "terraform-aws-modules/autoscaling/aws"
+  version = "9.2.1"
+
+  name = "${var.instance_name}-autoscaling"
+
+  min_size = var.min_size
+  max_size = var.max_size
+
+  vpc_zone_identifier = module.tomcat_test_project_vpc.public_subnets
+
+  launch_template_name = var.instance_name
+  security_groups      = [module.tomcat_test_project_sg.security_group_id]
+
+  instance_type = var.instance_type
+  image_id      = data.aws_ami.app_ami.id
+
+  iam_instance_profile_name = aws_iam_instance_profile.ec2_profile.name
+
+  traffic_source_attachments = {
+    tomcat-test-project-alb = {
+      traffic_source_identifier = aws_lb_target_group.tomcat_test_project_target_group.arn
+    }
+  }
+}
+
+resource "aws_lb_target_group" "tomcat_test_project_target_group" {
+  name     = "${var.instance_name}-tg"
   port     = 80
   protocol = "HTTP"
-  vpc_id   = module.node_test_project_vpc.vpc_id
-}
-
-resource "aws_lb_target_group_attachment" "node_test_project_target_group_attachment" {
-  target_group_arn = aws_lb_target_group.node_test_project_target_group.arn
-  target_id        = aws_instance.node-test-project.id
-  port             = 80
-}
-
-resource "aws_instance" "node-test-project" {
-  instance_type = var.instance_type
-  ami           = data.aws_ami.ubuntu.id
-
-  subnet_id              = module.node_test_project_vpc.public_subnets[0]
-  vpc_security_group_ids = [module.node_test_project_sg.security_group_id]
-
-  tags = {
-    Name = var.instance_name
-  }
+  vpc_id   = module.tomcat_test_project_vpc.vpc_id
 }

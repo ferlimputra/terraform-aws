@@ -9,7 +9,7 @@ terraform {
 }
 
 provider "aws" {
-  region                   = "eu-west-3"
-  shared_config_files      = ["/Users/Enuma/.aws/config"]
-  shared_credentials_files = ["/Users/Enuma/.aws/credentials"]
+  region                   = var.region
+  shared_config_files      = ["~/.aws/config"]
+  shared_credentials_files = ["~/.aws/credentials"]
 }

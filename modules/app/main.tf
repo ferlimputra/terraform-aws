@@ -62,7 +62,7 @@ module "tomcat_test_project_vpc" {
   public_subnets  = ["${var.environment.network_prefix}.101.0/24", "${var.environment.network_prefix}.102.0/24", "${var.environment.network_prefix}.103.0/24"]
 
   enable_nat_gateway = true
-  enable_vpn_gateway = true
+  enable_vpn_gateway = false
 
   tags = {
     Terraform   = "true"
@@ -71,7 +71,8 @@ module "tomcat_test_project_vpc" {
 }
 
 module "tomcat_test_project_alb" {
-  source = "terraform-aws-modules/alb/aws"
+  source  = "terraform-aws-modules/alb/aws"
+  version = "~> 9.0"
 
   name    = "${var.instance_name}-alb"
   vpc_id  = module.tomcat_test_project_vpc.vpc_id
@@ -80,18 +81,19 @@ module "tomcat_test_project_alb" {
   # Security Group
   security_groups = [module.tomcat_test_project_sg.security_group_id]
 
-  listeners = {
-    tomcat-test-project-http = {
-      port     = 80
-      protocol = "HTTP"
-      forward = {
-        target_group_arn = aws_lb_target_group.tomcat_test_project_target_group.arn
-      }
-    }
-  }
-
   tags = {
     Environment = var.environment.name
+  }
+}
+
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = module.tomcat_test_project_alb.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.tomcat_test_project_target_group.arn
   }
 }
 
@@ -104,7 +106,7 @@ module "autoscaling" {
   min_size = var.min_size
   max_size = var.max_size
 
-  vpc_zone_identifier = module.tomcat_test_project_vpc.public_subnets
+  vpc_zone_identifier = module.tomcat_test_project_vpc.private_subnets
 
   launch_template_name = var.instance_name
   security_groups      = [module.tomcat_test_project_sg.security_group_id]
@@ -126,4 +128,14 @@ resource "aws_lb_target_group" "tomcat_test_project_target_group" {
   port     = 80
   protocol = "HTTP"
   vpc_id   = module.tomcat_test_project_vpc.vpc_id
+
+  health_check {
+    enabled             = true
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    timeout             = 5
+    interval            = 30
+    path                = "/"
+    protocol            = "HTTP"
+  }
 }
